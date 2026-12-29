@@ -6,7 +6,7 @@
   const RECORD_ID = "pages-vault";
   const REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
   const IDLE_MS = 15 * 60 * 1000;
-  const GENERIC_ERROR = "잠금을 해제할 수 없습니다";
+  const GENERIC_ERROR = "잠금을 열 수 없습니다. 30억 고고 전용 암호를 확인해 주세요.";
 
   let envelope = null;
   let deviceKey = null;
@@ -55,10 +55,11 @@
 
   async function deleteDeviceKey() {
     const db = await openDatabase();
-    return new Promise((resolve) => {
+    return new Promise((resolve,reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).delete(RECORD_ID);
-      tx.oncomplete = tx.onerror = () => { db.close(); resolve(); };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
     });
   }
 
@@ -111,18 +112,19 @@
   function lockMarkup() {
     return `
       <div class="vault-shell" role="dialog" aria-modal="true" aria-labelledby="vaultTitle">
-        <div class="vault-brand">30gogo</div>
-        <h1 id="vaultTitle">30gogo 투자관제실 잠금 해제</h1>
-        <p id="vaultDescription">암호는 이 브라우저에서만 복호화에 사용되며 전송되거나 저장되지 않습니다.</p>
+        <div class="vault-brand">30억 고고 <span>모바일 · 조회 전용</span></div>
+        <h1 id="vaultTitle">투자관제실 잠금 해제</h1>
+        <p id="vaultDescription">토스 비밀번호가 아닌 기존 30억 고고 암호를 입력하세요. 암호는 이 브라우저에서만 사용됩니다.</p>
         <form id="vaultForm">
-          <label for="vaultPassphrase">암호</label>
+          <label for="vaultPassphrase">대시보드 암호</label>
           <input id="vaultPassphrase" type="password" minlength="20" autocomplete="current-password" required />
-          <label class="vault-check"><input id="vaultRemember" type="checkbox" checked /> 이 기기에서 30일간 기억</label>
+          <label class="vault-check"><input id="vaultRemember" type="checkbox" /> 내 기기에서 30일간 기억</label>
           <button type="submit" id="vaultUnlock">잠금 해제</button>
         </form>
         <button type="button" class="vault-resume" id="vaultResume" hidden>다시 열기</button>
         <p class="vault-error" id="vaultError" role="alert"></p>
-        <small id="vaultUpdated"></small>
+        <div class="vault-time"><span>모바일 자료 갱신</span><small id="vaultUpdated">확인 중</small></div>
+        <p class="vault-help">잔고와 무한매수 상태를 조회할 수 있어요. 실거래 승인과 주문은 이 페이지에서 할 수 없습니다.</p>
       </div>`;
   }
 
@@ -159,12 +161,17 @@
     button.type = "button";
     button.textContent = "이 기기 잠금";
     button.addEventListener("click", async () => {
-      await deleteDeviceKey();
+      button.disabled = true;
+      try { await deleteDeviceKey(); } catch {
+        button.disabled = false;
+        button.textContent = "기기 저장소 확인 필요";
+        return;
+      }
       deviceKey = null;
       unlockedPayload = null;
       location.reload();
     });
-    document.body.append(button);
+    document.querySelector(".side-nav:last-of-type").prepend(button);
   }
 
   function resetIdleTimer() {
@@ -230,8 +237,9 @@
     try {
       const key = await unwrapWithPassphrase(passphrase);
       const payload = await decryptPayload(key);
-      if (document.getElementById("vaultRemember").checked) await storeDeviceKey(key);
-      else await deleteDeviceKey();
+      if (document.getElementById("vaultRemember").checked) {
+        try { await storeDeviceKey(key); } catch { /* Private browsing: session only. */ }
+      } else await deleteDeviceKey().catch(() => {});
       finishUnlock(payload, key);
     } catch {
       showError();
@@ -251,7 +259,7 @@
       finishUnlock(payload, record.key);
       return true;
     } catch {
-      await deleteDeviceKey();
+      await deleteDeviceKey().catch(() => {});
       return false;
     }
   }
@@ -260,31 +268,17 @@
     if (started) return;
     started = true;
     onUnlock = options.onUnlock;
-    localRuntime = document.querySelector('meta[name="30gogo-local"]')?.content === "1";
-
-    if (localRuntime) {
-      try {
-        const response = await fetch("/__local/private-data", { cache: "no-store" });
-        if (!response.ok) throw new Error("local data unavailable");
-        const payload = await response.json();
-        finishUnlock(payload, null);
-      } catch {
-        showLocalError();
-      }
-      return;
-    }
-
     mount();
     try {
       const response = await fetch(`portfolio.vault.json?v=${Date.now()}`, { cache: "no-store" });
       if (!response.ok) throw new Error("vault unavailable");
       envelope = await response.json();
       document.getElementById("vaultUpdated").textContent = envelope.generatedAt
-        ? `암호화 스냅샷 ${new Date(envelope.generatedAt).toLocaleString("ko-KR")}`
+        ? new Date(envelope.generatedAt).toLocaleString("ko-KR",{timeZone:"Asia/Seoul",year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})+" (한국)"
         : "";
       await autoUnlock();
     } catch {
-      showError();
+      document.getElementById("vaultError").textContent="자료를 받지 못했습니다. 연결을 확인하고 새로고침하세요.";
     }
   }
 
